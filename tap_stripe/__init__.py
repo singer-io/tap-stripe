@@ -891,7 +891,10 @@ def sync_sub_stream(sub_stream_name, parent_obj, updates=False):
                         "https://github.com/stripe/stripe-python/issues/567#issuecomment-490957400"
                     ).format(stripe.api_version,
                              parent_obj.id))
-            obj_ad_dict = sub_stream_obj.to_dict_recursive()
+            if hasattr(sub_stream_obj, "to_dict_recursive"):
+                obj_ad_dict = sub_stream_obj.to_dict_recursive()
+            else:
+                obj_ad_dict = recursive_to_dict(sub_stream_obj)
 
             if sub_stream_name == "invoice_line_items":
                 # we will get "unique_id" for default API versions older than "2019-12-03"

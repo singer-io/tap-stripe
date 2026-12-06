@@ -1082,10 +1082,6 @@ def sync_event_updates(stream_name, is_sub_stream):
 
             # Syncing an event as its the first time we've seen it or its the most recent version
             with Transformer(singer.UNIX_SECONDS_INTEGER_DATETIME_PARSING) as transformer:
-                event_resource_metadata = metadata.to_map(
-                    Context.get_catalog_entry(stream_name)['metadata']
-                )
-
                 # Filter out line items with null ids
                 if isinstance(events_obj.get('data').get('object'), stripe.Invoice):
                     invoice_obj = events_obj.get('data', {}).get('object', {})
@@ -1097,16 +1093,18 @@ def sync_event_updates(stream_name, is_sub_stream):
 
                         invoice_obj['lines']['data'] = filtered_line_items
 
+                parent_entry = Context.get_catalog_entry(stream_name)
                 rec = recursive_to_dict(event_resource_obj)
-                rec = unwrap_data_objects(rec)
-                rec = reduce_foreign_keys(rec, stream_name)
-                rec["updated"] = events_obj.created
-                rec["updated_by_event_type"] = events_obj.type
-                rec = transformer.transform(
-                    rec,
-                    Context.get_catalog_entry(stream_name)['schema'],
-                    event_resource_metadata
-                )
+                if parent_entry is not None:
+                    rec = unwrap_data_objects(rec)
+                    rec = reduce_foreign_keys(rec, stream_name)
+                    rec["updated"] = events_obj.created
+                    rec["updated_by_event_type"] = events_obj.type
+                    rec = transformer.transform(
+                        rec,
+                        parent_entry['schema'],
+                        metadata.to_map(parent_entry['metadata'])
+                    )
 
                 if events_obj.created >= bookmark_value:
                     if rec.get('id') is not None:

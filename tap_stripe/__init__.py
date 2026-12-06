@@ -1115,16 +1115,14 @@ def sync_event_updates(stream_name, is_sub_stream):
                                                 time_extracted=extraction_time)
                             Context.updated_counts[stream_name] += 1
 
-                        # Delete events should be synced but not their subobjects
-                        if events_obj.get('type', '').endswith('.deleted'):
-                            continue
-
-                        # Write child stream records only when the child stream is selected
-                        if sub_stream_name and Context.is_selected(sub_stream_name):
-                            if event_resource_obj:
-                                sync_sub_stream(sub_stream_name,
-                                                event_resource_obj,
-                                                updates=True)
+                        # Deleted parents advance the bookmark but have no children to sync.
+                        if (sub_stream_name
+                                and Context.is_selected(sub_stream_name)
+                                and event_resource_obj
+                                and not events_obj.type.endswith('.deleted')):
+                            sync_sub_stream(sub_stream_name,
+                                            event_resource_obj,
+                                            updates=True)
             if events_obj.created > max_created:
                 max_created = events_obj.created
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import math
 import os
 import json
 import logging
@@ -1227,15 +1228,20 @@ def get_date_window_size(param, default_value):
     if window_size is None:
         return default_value
 
-    # Return float of window_size which is passed in the config and is in the valid format of int, float or string.
-    if ((type(window_size) in [int, float]) or
-        (isinstance(window_size, str) and window_size.replace('.', '', 1).isdigit())) and \
-            float(window_size) > 0:
-        return float(window_size)
-    else:
-        # Raise Exception if window_size value is 0, "0" or invalid string.
-        raise Exception("The entered window size '{}' is invalid, it should"\
-            " be a valid non-zero integer.".format(window_size))
+    if (type(window_size) in (int, float) or
+            (isinstance(window_size, str) and window_size.replace('.', '', 1).isdigit())):
+        try:
+            days = float(window_size)
+        except (ValueError, OverflowError):
+            pass
+        else:
+            if math.isfinite(days) and days >= 1 / 86400:
+                return days
+
+    raise ValueError(
+        "The entered window size '{}' is invalid, it must be a finite number "
+        "of days representing at least one second.".format(window_size)
+    )
 
 
 @utils.handle_top_exception(LOGGER)

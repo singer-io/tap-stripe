@@ -686,14 +686,6 @@ def sync_stream(stream_name, is_sub_stream=False):
         # when they are available via the API, so these streams will need
         # a short lookback window.
         if stream_name in IMMUTABLE_STREAMS:
-            if stream_name == "events":
-                # Start sync for newly created event records from the last 30 days before if
-                # bookmark/start_date is older than 30 days.
-                start_window = int(max(bookmark, (singer.utils.now() - timedelta(days=30)).timestamp()))
-                if start_window != bookmark:
-                    LOGGER.warning("Provided start_date or current bookmark for newly created event records is older than 30 days.")
-                    LOGGER.warning("The Stripe Event API returns data for the last 30 days only. So, syncing event data from 30 days only.")
-
             # pylint:disable=fixme
             # TODO: This may be an issue for other streams' created_at
             # entries, but to keep the surface small, doing this only for
@@ -709,6 +701,14 @@ def sync_stream(stream_name, is_sub_stream=False):
                 raise ValueError('Please provide a valid integer value for the lookback_window parameter.') from None
             if start_window != Context.config["start_date"]:
                 start_window = evaluate_start_time_based_on_lookback(start_window, lookback_window)
+            if stream_name == "events":
+                # Clamp after lookback so it cannot cross Stripe's retention cutoff.
+                cutoff = int((singer.utils.now() - timedelta(days=30)).timestamp())
+                if start_window < cutoff:
+                    if bookmark < cutoff:
+                        LOGGER.warning("Provided start_date or current bookmark for newly created event records is older than 30 days.")
+                    LOGGER.warning("The Stripe Event API returns data for the last 30 days only. So, syncing event data from 30 days only.")
+                    start_window = cutoff
             stream_bookmark = start_window
 
         # NB: We observed records coming through newest->oldest and so

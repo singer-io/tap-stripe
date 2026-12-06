@@ -4,7 +4,7 @@ import json
 import logging
 import re
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import stripe
 import stripe.error
 from stripe.stripe_object import StripeObject
@@ -558,7 +558,7 @@ def dt_to_epoch(dt):
 
 
 def epoch_to_dt(epoch_ts):
-    return datetime.fromtimestamp(epoch_ts)
+    return datetime.fromtimestamp(epoch_ts, tz=timezone.utc)
 
 
 def get_bookmark_for_stream(stream_name, replication_key):

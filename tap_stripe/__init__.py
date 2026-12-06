@@ -1150,19 +1150,19 @@ def write_bookmark_for_event_updates(is_sub_stream, stream_name, sub_stream_name
     """
     Write bookmark for parent and child streams.
     """
-    # Write the parent bookmark value only when the parent is selected
+    selected_streams = []
     if not is_sub_stream:
-        singer.write_bookmark(Context.state,
-                              stream_name + '_events',
-                              'updates_created',
-                              max_created)
-
-    # Write the child bookmark value only when the child is selected
+        selected_streams.append(stream_name)
     if sub_stream_name and Context.is_selected(sub_stream_name):
-        singer.write_bookmark(Context.state,
-                              sub_stream_name + '_events',
-                              'updates_created',
-                              max_created)
+        selected_streams.append(sub_stream_name)
+
+    for selected_stream in selected_streams:
+        bookmark_stream = selected_stream + '_events'
+        bookmark_key = 'updates_created'
+        current = singer.get_bookmark(Context.state, bookmark_stream, bookmark_key)
+        # A shared query can start from the other stream's earlier checkpoint.
+        if current is None or max_created > current:
+            singer.write_bookmark(Context.state, bookmark_stream, bookmark_key, max_created)
 
     singer.write_state(Context.state)
 

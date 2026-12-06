@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import math
 import os
 import json
 import logging
@@ -256,14 +257,14 @@ def configure_stripe_client():
     # https://github.com/stripe/stripe-python/tree/a9a8d754b73ad47bdece6ac4b4850822fa19db4e#configuring-automatic-retries
     stripe.max_network_retries = 15
 
-    request_timeout = Context.config.get('request_timeout')
-    # if request_timeout is other than 0, "0" or "" then use request_timeout
-    if request_timeout and float(request_timeout):
-        request_timeout = float(request_timeout)
-    else:  # If value is 0, "0" or "" then set default to 300 seconds.
-        request_timeout = REQUEST_TIMEOUT
-    # configure the clint with the request_timeout
-    client = stripe.http_client.RequestsClient(timeout=request_timeout)
+    configured_timeout = Context.config.get('request_timeout')
+    try:
+        request_timeout = float(configured_timeout) if configured_timeout not in (None, "") else 0
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("request_timeout must be a finite, non-negative number of seconds.") from None
+    if not math.isfinite(request_timeout) or request_timeout < 0:
+        raise ValueError("request_timeout must be a finite, non-negative number of seconds.")
+    client = stripe.http_client.RequestsClient(timeout=request_timeout or REQUEST_TIMEOUT)
     apply_request_timer_to_client(client)
     stripe.default_http_client = client
     # Set stripe logging to INFO level

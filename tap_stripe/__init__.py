@@ -1051,6 +1051,15 @@ def sync_event_updates(stream_name, is_sub_stream):
 
     # Create a map to hold relate event object ids to timestamps
     updated_object_timestamps = {}
+    payout_event_timestamps = {}
+    sync_payout_transactions = (
+        sub_stream_name == "payout_transactions" and Context.is_selected(sub_stream_name)
+    )
+    reconciled_payouts = {}
+    if sync_payout_transactions:
+        reconciled_payouts = singer.get_bookmark(
+            Context.state, "payout_transactions_events", "reconciled_payouts"
+        ) or {}
 
     while not stop_paging:
         extraction_time = singer.utils.now()
@@ -1072,10 +1081,28 @@ def sync_event_updates(stream_name, is_sub_stream):
         for events_obj in response.auto_paging_iter():
             event_resource_obj = events_obj.data.object
 
-            # Check whether we should sync the event based on its created time
-            if not should_sync_event(events_obj,
-                                     STREAM_TO_TYPE_FILTER[stream_name]['object'],
-                                     updated_object_timestamps):
+            object_types = STREAM_TO_TYPE_FILTER[stream_name]['object']
+            sync_event = should_sync_event(events_obj, object_types, updated_object_timestamps)
+            sync_child_event = sync_event
+            event_id = events_obj.get("id")
+            completed_payout = False
+            if sync_payout_transactions:
+                completed_payout = event_id and (
+                    events_obj.type == "payout.reconciliation_completed"
+                    or event_resource_obj.get("reconciliation_status") == "completed"
+                )
+                replayed_payout = (
+                    completed_payout
+                    and events_obj.created == reconciled_payouts.get("created")
+                    and event_id in reconciled_payouts.get("event_ids", [])
+                )
+                # A replay may still be needed by the parent stream. It must not
+                # prevent the child from handling a different event in this second.
+                sync_child_event = not replayed_payout and should_sync_event(
+                    events_obj, object_types, payout_event_timestamps
+                )
+
+            if not (sync_child_event or (sync_event and not is_sub_stream)):
                 continue
 
             # Syncing an event as its the first time we've seen it or its the most recent version
@@ -1109,7 +1136,7 @@ def sync_event_updates(stream_name, is_sub_stream):
                 if events_obj.created >= bookmark_value:
                     if rec.get('id') is not None:
                         # Write parent records only when the parent is selected
-                        if not is_sub_stream:
+                        if sync_event and not is_sub_stream:
                             singer.write_record(stream_name,
                                                 rec,
                                                 time_extracted=extraction_time)
@@ -1119,12 +1146,11 @@ def sync_event_updates(stream_name, is_sub_stream):
                         if events_obj.get('type', '').endswith('.deleted'):
                             continue
 
-                        # Write child stream records only when the child stream is selected
-                        if sub_stream_name and Context.is_selected(sub_stream_name):
+                        if sync_child_event and sub_stream_name and Context.is_selected(sub_stream_name):
                             if event_resource_obj:
-                                sync_sub_stream(sub_stream_name,
-                                                event_resource_obj,
-                                                updates=True)
+                                sync_sub_stream(sub_stream_name, event_resource_obj, updates=True)
+                                if completed_payout:
+                                    remember_reconciled_payout(events_obj.created, event_id)
             if events_obj.created > max_created:
                 max_created = events_obj.created
 
@@ -1144,6 +1170,20 @@ def sync_event_updates(stream_name, is_sub_stream):
     # records of the last 30 days for event updates.
     max_created = max(max_created, sync_start_time - events_update_date_window_size)
     write_bookmark_for_event_updates(is_sub_stream, stream_name, sub_stream_name, max_created)
+
+
+def remember_reconciled_payout(created, event_id):
+    """Remember completed payout events at the latest processed timestamp."""
+    stream = "payout_transactions_events"
+    key = "reconciled_payouts"
+    checkpoint = singer.get_bookmark(Context.state, stream, key) or {}
+    checkpoint_created = checkpoint.get("created", created)
+    if created >= checkpoint_created:
+        event_ids = checkpoint.get("event_ids", []) if created == checkpoint_created else []
+        if event_id not in event_ids:
+            singer.write_bookmark(
+                Context.state, stream, key, {"created": created, "event_ids": [*event_ids, event_id]}
+            )
 
 
 def write_bookmark_for_event_updates(is_sub_stream, stream_name, sub_stream_name, max_created):

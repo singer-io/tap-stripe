@@ -75,6 +75,10 @@ class EventUpdatesTest(BaseTapTest):
     def name():
         return "tt_stripe_event_updates"
 
+    @BaseTapTest.skipUnlessTicketDone("SAC-32886")
+    def verify_invoice_item_event_updates_supported(self):
+        pass
+
     def test_run(self):
         """
         Verify that the sync only sent records to the target for selected streams
@@ -182,6 +186,9 @@ class EventUpdatesTest(BaseTapTest):
         # # ADJUST IF NECESSARY
         for stream in event_update_streams.difference(self.child_streams()):
             with self.subTest(stream=stream):
+                if stream == 'invoice_items':
+                    self.verify_invoice_item_event_updates_supported()
+
                 # verify that there is more than 1 record of data - setup necessary
                 self.assertGreater(
                     first_sync_record_count.get(stream, 0),

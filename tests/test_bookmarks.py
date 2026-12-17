@@ -1,6 +1,7 @@
 """
 Test tap sets a bookmark and respects it for the next sync of a stream
 """
+import unittest
 import math
 import json
 from pathlib import Path
@@ -10,9 +11,12 @@ from datetime import datetime as dt
 from dateutil.parser import parse
 
 from tap_tester import menagerie, runner, connections, LOGGER
+from tap_tester.jira_client import JiraClient, CONFIGURATION_ENVIRONMENT
 from base import BaseTapTest
 from utils import create_object, update_object, delete_object, \
     get_hidden_objects, activate_tracking, stripe_obj_to_dict, update_payment_intent
+
+SAC_32886_STATUS = JiraClient(CONFIGURATION_ENVIRONMENT).get_status_category("SAC-32886")
 
 
 class BookmarkTest(BaseTapTest):
@@ -58,7 +62,10 @@ class BookmarkTest(BaseTapTest):
             for record in cls.new_objects[stream]:
                 delete_object(stream, record["id"])
 
-    @BaseTapTest.skipUnlessTicketDone("SAC-32886")
+    @unittest.skipUnless(
+        SAC_32886_STATUS == "done",
+        "SAC-32886 is not yet resolved (status: {})".format(SAC_32886_STATUS),
+    )
     def assert_invoice_item_updates_replicated(self, updated_records, second_sync_data):
         for updated_record in updated_records:
             updated_pk_value = updated_record.get('id')

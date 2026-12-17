@@ -11,11 +11,7 @@ from dateutil import parser
 
 from tap_tester import connections, menagerie, runner, LOGGER
 from tap_tester.base_case import BaseCase
-from tap_tester.jira_client import JiraClient as jira_client
-from tap_tester.jira_client import CONFIGURATION_ENVIRONMENT as jira_config
 import stripe as stripe_client
-
-JIRA_CLIENT = jira_client({**jira_config})
 
 
 class BaseTapTest(BaseCase):
@@ -604,8 +600,3 @@ class BaseTapTest(BaseCase):
 
     def dt_to_ts(self, dtime):
         return parser.parse(dtime).timestamp()
-
-    @staticmethod
-    def skipUnlessTicketDone(jira_ticket):
-        is_done = JIRA_CLIENT.get_status_category(jira_ticket) == "done"
-        return BaseCase.skipUnless(is_done, jira_ticket)

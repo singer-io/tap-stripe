@@ -751,8 +751,8 @@ def sync_stream(stream_name, is_sub_stream=False):
 
                     Context.new_counts[stream_name] += 1
 
-                # sync sub streams if it is selected and the parent object is greater than its bookmark
-                if should_sync_sub_stream and stream_obj_created > sub_stream_bookmark:
+                # The preceding window excluded its end, which is the new bookmark.
+                if should_sync_sub_stream and stream_obj_created >= sub_stream_bookmark:
                     sync_sub_stream(sub_stream_name, stream_obj)
 
             # Update stream bookmark as stop window when parent stream is selected

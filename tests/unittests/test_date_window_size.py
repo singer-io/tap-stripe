@@ -11,6 +11,7 @@ class TestGetWindowSize(unittest.TestCase):
     @parameterized.expand([
         ["integer_value", 10, 10.0],
         ["float_value", 100.5, 100.5],
+        ["one_second", 1 / 86400, 1 / 86400],
         ["string_integer", "10", 10.0],
         ["string_float", "100.5", 100.5],
     ])
@@ -27,6 +28,9 @@ class TestGetWindowSize(unittest.TestCase):
     @parameterized.expand([
         ["integer_zero", 0],
         ["float_zero", 0.0],
+        ["subsecond_float", 0.000001],
+        ["subsecond_string", "0.000001"],
+        ["infinite_float", float("inf")],
         ["negative_value", -10],
         ["string_zero", "0"],
         ["string_float_zero", "0.0"],
@@ -44,7 +48,7 @@ class TestGetWindowSize(unittest.TestCase):
         # Verify that the exception message is expected.
         self.assertEqual(
             str(e.exception),
-            "The entered window size '{}' is invalid, it should be a valid non-zero integer.".format(date_window_size))
+            "The entered window size '{}' is invalid, it must be a finite number of days representing at least one second.".format(date_window_size))
 
     def test_non_value(self):
         """

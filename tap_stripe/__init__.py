@@ -1266,6 +1266,8 @@ def main():
             Context.catalog = args.catalog.to_dict()
         else:
             Context.catalog = discover()
+        Context.stream_map = {}
+
 
         try:
             sync()

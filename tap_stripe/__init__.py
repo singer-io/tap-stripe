@@ -501,9 +501,9 @@ def apply_whitelist(rec, stream_field_whitelist):
 
 def reduce_foreign_keys(rec, stream_name):
     if stream_name == 'customers':
-        rec['subscriptions'] = [s['id'] for s in rec.get('subscriptions', [])] or None
+        rec['subscriptions'] = [s['id'] for s in (rec.get('subscriptions') or [])] or None
     elif stream_name == 'subscriptions':
-        rec['items'] = [i['id'] for i in rec.get('items', [])] or None
+        rec['items'] = [i['id'] for i in (rec.get('items') or [])] or None
     elif stream_name == 'invoices':
         lines = rec.get('lines')
         if isinstance(lines, list):

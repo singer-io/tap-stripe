@@ -99,14 +99,13 @@ class TestSyncEventUpdates(unittest.TestCase):
         # Verify expected bookmark value
         mock_state.assert_called_with({'bookmarks': {'charges_events': {'updates_created': 1648177250}}})
 
-    @mock.patch('tap_stripe.Context', return_value = Context)
+    @mock.patch("tap_stripe.Context.is_selected", return_value=True)
     @mock.patch("singer.write_state")
-    def test_write_bookmark_event_updates_for_non_sub_streams(self, mock_state, mock_context):
-        """
-        Test that tap writes expected bookmark for sub streams.
-        """
-        Context.state = {'bookmarks': {}}
-        write_bookmark_for_event_updates(True, 'invoices', 'invoice_line_items', 1648177250)
-        
-        # Verify expected bookmark value
-        mock_state.assert_called_with(mock_context.state)
+    def test_write_bookmark_event_updates_for_sub_streams(self, mock_state, _mock_selected):
+        """Write the child bookmark when only the child is selected."""
+        Context.state = {"bookmarks": {}}
+        write_bookmark_for_event_updates(True, "invoices", "invoice_line_items", 1648177250)
+
+        mock_state.assert_called_with(
+            {"bookmarks": {"invoice_line_items_events": {"updates_created": 1648177250}}}
+        )

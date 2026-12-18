@@ -4,8 +4,11 @@ Test tap gets all updates for streams with updates published to the events strea
 from datetime import datetime, timedelta
 
 from tap_tester import runner, connections, LOGGER
+from tap_tester.jira_client import JiraClient, CONFIGURATION_ENVIRONMENT
 from base import BaseTapTest
 from utils import update_object, update_payment_intent, create_object, delete_object
+
+SAC_32886_STATUS = JiraClient(CONFIGURATION_ENVIRONMENT).get_status_category("SAC-32886")
 
 
 class TestEventUpdatesSyncStart(BaseTapTest):
@@ -25,7 +28,6 @@ class TestEventUpdatesSyncStart(BaseTapTest):
         props['date_window_size'] = 30 # An optional config param to collect data of newly created records in specified date window.
         return props
 
-    @BaseTapTest.skipUntilDone("TDL-24065")
     def test_run(self):
         """
         Verify that each record is from the last 30 days.
@@ -76,7 +78,6 @@ class EventUpdatesTest(BaseTapTest):
     def name():
         return "tt_stripe_event_updates"
 
-    @BaseTapTest.skipUntilDone("TDL-24065")
     def test_run(self):
         """
         Verify that the sync only sent records to the target for selected streams
@@ -184,6 +185,19 @@ class EventUpdatesTest(BaseTapTest):
         # # ADJUST IF NECESSARY
         for stream in event_update_streams.difference(self.child_streams()):
             with self.subTest(stream=stream):
+                if stream == 'invoice_items':
+                    if SAC_32886_STATUS != "done":
+                        delete_object(stream, new_objects[stream]["id"])
+                        self.skipTest(
+                            "SAC-32886 is not resolved (Jira status: {}). "
+                            "Skipping invoice_items update assertions.".format(
+                                SAC_32886_STATUS
+                            )
+                        )
+                    LOGGER.info(
+                        "SAC-32886 is Done; validating invoice_items update assertions."
+                    )
+
                 # verify that there is more than 1 record of data - setup necessary
                 self.assertGreater(
                     first_sync_record_count.get(stream, 0),
@@ -195,7 +209,12 @@ class EventUpdatesTest(BaseTapTest):
                 self.assertGreaterEqual(
                     len(second_sync_updated.get(stream, {}).get("messages", [])),
                     1,
-                    msg="second syc didn't have updates",
+                    msg=(
+                        "SAC-32886 is Done, but second sync didn't have "
+                        "invoice_items updates"
+                        if stream == 'invoice_items'
+                        else "second sync didn't have updates"
+                    ),
                 )
 
                 # verify that you get less data the 2nd time around since only updates
@@ -243,14 +262,6 @@ class EventUpdatesTest(BaseTapTest):
                         first_data["metadata"].get("test_value", 0),
                         "the test metadata should be different",
                     )
-
-                # Verify that the `updated_by_event_type` field is available in all records emitted by event_updates
-                for message in second_sync_updated.get(stream, {}).get("messages", []):
-                    if message['action'] == 'upsert':
-                        self.assertIn(
-                            'updated_by_event_type',
-                            message['data'].keys(),
-                            "updated_by_event_type field is missing in event_updates records")
 
                 # Verify that the `updated_by_event_type` field is available in all records emitted by event_updates
                 for message in second_sync_updated.get(stream, {}).get("messages", []):

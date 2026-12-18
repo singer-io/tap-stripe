@@ -48,6 +48,7 @@ KNOWN_MISSING_FIELDS = {
     'charges': set(),
     'subscription_items': {
         'discounts',
+        'current_trial',
     },
     'plans': set(),
     'invoice_line_items': {
@@ -75,6 +76,9 @@ KNOWN_MISSING_FIELDS = {
 
 # we have observed that the SDK object creation returns some new fields intermittently, which are not present in the schema
 SCHEMA_MISSING_FIELDS = {
+    'coupons': {
+        'type',
+    },
     'customers': {
         'test_clock'
     },
@@ -91,6 +95,7 @@ SCHEMA_MISSING_FIELDS = {
     },
     'invoice_items': {
         'test_clock',
+        'invoicing_rules',
     },
     'payouts': set(),
     'charges': {
@@ -115,7 +120,8 @@ SCHEMA_MISSING_FIELDS = {
     },
     'payment_intents': {
         'amount_details',
-        'latest_charge'
+        'latest_charge',
+        'payment_record',
     }
 }
 

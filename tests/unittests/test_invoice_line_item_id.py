@@ -30,6 +30,28 @@ class InvoiceLineItemId(unittest.TestCase):
         Test cases to verify the invoice line items 'id' is used as expected when syncing 'event updates'
     """
 
+    @mock.patch("tap_stripe.singer.write_record")
+    def test_zero_count_still_guards_pagination(
+        self,
+        write_record,
+        mocked_new_counts,
+        mocked_updated_counts,
+        mocked_get_catalog_entry,
+        mocked_transform,
+    ):
+        """A reported zero is a count, so it still bounds repeated pages."""
+        mocked_transform.side_effect = transform
+        lines = mock.MagicMock(total_count=0, _retrieve_params={})
+        limit = tap_stripe.INITIAL_SUB_STREAM_OBJECT_LIST_LENGTH
+        lines.auto_paging_iter.return_value = iter(
+            MockLines({"id": "il_repeated"}) for _ in range(limit + 1)
+        )
+
+        with self.assertRaisesRegex(ValueError, "Infinite loop detected"):
+            tap_stripe.sync_sub_stream("invoice_line_items", MockInvoice(lines))
+
+        self.assertEqual(write_record.call_count, limit)
+
     def test_no_events_updates(self, mocked_new_counts, mocked_updated_counts, mocked_get_catalog_entry, mocked_transform):
         """
             Test case to verify no data should be changed when function is not called with 'event updates'

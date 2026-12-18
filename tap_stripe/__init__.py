@@ -873,7 +873,7 @@ def sync_sub_stream(sub_stream_name, parent_obj, updates=False):
     with Transformer(singer.UNIX_SECONDS_INTEGER_DATETIME_PARSING) as transformer:
         iterator = get_object_list_iterator(object_list)
         for sub_stream_obj in iterator:
-            if expected_count:
+            if expected_count is not None:
                 substream_count += 1
                 if (expected_count + INITIAL_SUB_STREAM_OBJECT_LIST_LENGTH) < substream_count:
                     # If we detect that the total records are greater than

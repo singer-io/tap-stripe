@@ -561,20 +561,18 @@ def epoch_to_dt(epoch_ts):
     return datetime.fromtimestamp(epoch_ts)
 
 
+def _bookmark_key(stream_name, replication_key):
+    # Preserve the legacy bookmark key even though invoice queries use 'created'.
+    if stream_name in ('invoices', 'invoice_line_items'):
+        return 'date'
+    return replication_key
+
+
 def get_bookmark_for_stream(stream_name, replication_key):
-    """
-        Returns bookmark for the streams from the state if found otherwise start_date
-    """
-    # Invoices's replication key changed from `date` to `created` in latest API version.
-    # Invoice line Items write bookmark with Invoice's replication key but it changed to `created`
-    # so kept `date` in bookmarking for Invoices and Invoice line Items as it has to respect bookmark of active connection too.
-    if stream_name in ['invoices', 'invoice_line_items']:
-        stream_bookmark = singer.get_bookmark(Context.state, stream_name, 'date') or \
-            int(utils.strptime_to_utc(Context.config["start_date"]).timestamp())
-    else:
-        stream_bookmark = singer.get_bookmark(Context.state, stream_name, replication_key) or \
-            int(utils.strptime_to_utc(Context.config["start_date"]).timestamp())
-    return stream_bookmark
+    """Return the stored bookmark or the configured start date."""
+    bookmark_key = _bookmark_key(stream_name, replication_key)
+    return singer.get_bookmark(Context.state, stream_name, bookmark_key) or \
+        int(utils.strptime_to_utc(Context.config["start_date"]).timestamp())
 
 
 def evaluate_start_time_based_on_lookback(bookmark, lookback_window):
@@ -604,22 +602,10 @@ def get_bookmark_for_sub_stream(stream_name):
 
 
 def write_bookmark_for_stream(stream_name, replication_key, stream_bookmark):
-    """
-        Write bookmark for the streams using replication key and bookmark value
-    """
-    # Invoices's replication key changed from `date` to `created` in latest API version.
-    # Invoice line Items write bookmark with Invoice's replication key but it changed to `created`
-    # so kept `date` in bookmarking for Invoices and Invoice line Items as it has to respect bookmark of active connection too.
-    if stream_name in ['invoices', 'invoice_line_items']:
-        singer.write_bookmark(Context.state,
-                              stream_name,
-                              'date',
-                              stream_bookmark)
-    else:
-        singer.write_bookmark(Context.state,
-                              stream_name,
-                              replication_key,
-                              stream_bookmark)
+    """Store the stream bookmark using its state key."""
+    singer.write_bookmark(
+        Context.state, stream_name, _bookmark_key(stream_name, replication_key), stream_bookmark
+    )
 
 
 # pylint: disable=too-many-locals
@@ -1170,18 +1156,20 @@ def reset_bookmark_for_event_updates(is_sub_stream, stream_name, sub_stream_name
     """
     Reset bookmark for parent and child streams to start date and clear the bookmark date for event updates.
     """
+    replication_key = STREAM_REPLICATION_KEY.get(stream_name)
+
     # Write the parent bookmark value only when the parent is selected
     if not is_sub_stream:
         singer.clear_bookmark(Context.state,
                               stream_name,
-                              STREAM_REPLICATION_KEY.get(stream_name))
+                              _bookmark_key(stream_name, replication_key))
         Context.state.get("bookmarks").pop(stream_name + '_events', None)
 
     # Write the child bookmark value only when the child is selected
     if sub_stream_name and Context.is_selected(sub_stream_name):
         singer.clear_bookmark(Context.state,
                               sub_stream_name,
-                              STREAM_REPLICATION_KEY.get(sub_stream_name))
+                              _bookmark_key(sub_stream_name, replication_key))
         Context.state.get("bookmarks").pop(sub_stream_name + '_events', None)
 
     singer.write_state(Context.state)

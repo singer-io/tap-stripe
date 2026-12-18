@@ -448,12 +448,12 @@ def discover():
     return {'streams': streams}
 
 
-def value_at_breadcrumb(breadcrumb, rec):
-    if len(breadcrumb) == 1:
-        return rec.get(breadcrumb[0])
-    if rec.get(breadcrumb[0]):
-        return value_at_breadcrumb(breadcrumb[1:], rec[breadcrumb[0]])
-    return None
+def value_at_breadcrumb(breadcrumb, rec, default=None):
+    for key in breadcrumb:
+        if not isinstance(rec, dict) or key not in rec:
+            return default
+        rec = rec[key]
+    return rec
 
 
 def insert_at_breadcrumb(breadcrumb, value, rec):
@@ -490,11 +490,12 @@ def apply_whitelist(rec, stream_field_whitelist):
         if not isinstance(v, (dict, list)):
             filtered_rec[k] = v
 
+    missing = object()
     for breadcrumb in stream_field_whitelist:
         assert len(breadcrumb) > 1
         assert breadcrumb[0] == 'data'
-        value_to_add = value_at_breadcrumb(breadcrumb, rec)
-        if value_to_add:
+        value_to_add = value_at_breadcrumb(breadcrumb, rec, default=missing)
+        if value_to_add is not missing:
             insert_at_breadcrumb(breadcrumb, value_to_add, filtered_rec)
     return filtered_rec
 

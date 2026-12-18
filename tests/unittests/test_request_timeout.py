@@ -70,3 +70,16 @@ class TestRequestTimeoutValue(unittest.TestCase):
         configure_stripe_client()
         # Verify that the client is called with config provided float request timeout
         mock_client.assert_called_with(timeout=100.8)
+
+class TestInvalidRequestTimeout(unittest.TestCase):
+    @mock.patch('stripe.Account.retrieve')
+    @mock.patch('stripe.http_client.RequestsClient')
+    def test_rejects_invalid_timeouts_before_connecting(self, client, retrieve):
+        for timeout in (-1, '-1', 'nan', 'inf', '-inf'):
+            with self.subTest(timeout=timeout):
+                with mock.patch.object(Context, 'config', {'request_timeout': timeout}):
+                    with self.assertRaisesRegex(ValueError, 'request_timeout.*finite'):
+                        configure_stripe_client()
+
+        client.assert_not_called()
+        retrieve.assert_not_called()

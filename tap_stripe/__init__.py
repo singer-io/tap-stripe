@@ -383,6 +383,11 @@ def _apply_access_checks(schemas):
         if not _check_stream_access(stream_name, stream_map):
             inaccessible_streams.append(stream_name)
 
+    # Payout transactions use the same BalanceTransaction.list endpoint as
+    # balance_transactions, filtered by the parent payout ID.
+    if 'balance_transactions' in inaccessible_streams and 'payout_transactions' in schemas:
+        inaccessible_streams.append('payout_transactions')
+
     for stream_name in inaccessible_streams:
         schemas.pop(stream_name, None)
 

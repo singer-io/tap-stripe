@@ -101,3 +101,23 @@ class TestDiscoverUnauthorizedFiltering(unittest.TestCase):
         self.assertNotIn('invoices', stream_names)
         self.assertNotIn('invoice_line_items', stream_names)
         self.assertIn('charges', stream_names)
+
+    @patch('tap_stripe._check_stream_access')
+    def test_discover_excludes_payout_transactions_without_balance_read(self, mock_check):
+        mock_check.side_effect = lambda stream, _: stream != 'balance_transactions'
+
+        catalog = discover()
+        stream_names = {stream['tap_stream_id'] for stream in catalog['streams']}
+
+        self.assertIn('payouts', stream_names)
+        self.assertNotIn('balance_transactions', stream_names)
+        self.assertNotIn('payout_transactions', stream_names)
+
+    @patch('tap_stripe._check_stream_access', return_value=True)
+    def test_discover_keeps_payout_transactions_when_both_endpoints_are_accessible(self, _mock_check):
+        catalog = discover()
+        stream_names = {stream['tap_stream_id'] for stream in catalog['streams']}
+
+        self.assertIn('payouts', stream_names)
+        self.assertIn('balance_transactions', stream_names)
+        self.assertIn('payout_transactions', stream_names)

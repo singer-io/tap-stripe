@@ -707,6 +707,8 @@ def sync_stream(stream_name, is_sub_stream=False):
                     lookback_window = IMMUTABLE_STREAM_LOOKBACK  # default lookback
             except ValueError:
                 raise ValueError('Please provide a valid integer value for the lookback_window parameter.') from None
+            if lookback_window < 0:
+                raise ValueError("The lookback_window parameter must be non-negative.")
             if start_window != Context.config["start_date"]:
                 start_window = evaluate_start_time_based_on_lookback(start_window, lookback_window)
             stream_bookmark = start_window

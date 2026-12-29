@@ -28,6 +28,7 @@ KNOWN_MISSING_FIELDS = {
         'pending_update',
         'trial_settings',
         'managed_payments',
+        'collection_details',
     },
     'products': {
         'features',

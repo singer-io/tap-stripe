@@ -1,7 +1,6 @@
 """
 Test tap sets a bookmark and respects it for the next sync of a stream
 """
-import unittest
 import math
 import json
 from pathlib import Path
@@ -11,12 +10,9 @@ from datetime import datetime as dt
 from dateutil.parser import parse
 
 from tap_tester import menagerie, runner, connections, LOGGER
-from tap_tester.jira_client import JiraClient, CONFIGURATION_ENVIRONMENT
 from base import BaseTapTest
 from utils import create_object, update_object, delete_object, \
     get_hidden_objects, activate_tracking, stripe_obj_to_dict, update_payment_intent
-
-SAC_32886_STATUS = JiraClient(CONFIGURATION_ENVIRONMENT).get_status_category("SAC-32886")
 
 
 class BookmarkTest(BaseTapTest):
@@ -61,24 +57,6 @@ class BookmarkTest(BaseTapTest):
         for stream in cls.streams_to_create:
             for record in cls.new_objects[stream]:
                 delete_object(stream, record["id"])
-
-    @unittest.skipUnless(
-        SAC_32886_STATUS == "done",
-        "SAC-32886 is not yet resolved (status: {})".format(SAC_32886_STATUS),
-    )
-    def assert_invoice_item_updates_replicated(self, updated_records, second_sync_data):
-        for updated_record in updated_records:
-            updated_pk_value = updated_record.get('id')
-            sync_records_metadata = [
-                sync_record.get('metadata')
-                for sync_record in second_sync_data
-                if sync_record.get('id') == updated_pk_value
-            ]
-            self.assertTrue(len(sync_records_metadata) == 1)
-            self.assertIn(
-                'bob',
-                sync_records_metadata[0].get('test_value')
-            )
 
     def test_run(self):
         """
@@ -354,8 +332,6 @@ class BookmarkTest(BaseTapTest):
                         if (expected_pk_value,) in updated_pk_values
                         else "created"
                     )
-                    if stream == 'invoice_items' and expectation_type == 'updated':
-                        continue
                     self.assertTrue(len(sync_pk_values) > 0,
                                     msg = ("The {} record is missing from the second sync: "
                                            "STREAM={}\tPK={}".format(
@@ -374,11 +350,6 @@ class BookmarkTest(BaseTapTest):
                                                 for sync_record in second_sync_data
                                                 if sync_record.get('id') == updated_pk_value]
                         self.assertIsNotNone(sync_records_payment_method[0])
-                elif stream == 'invoice_items':
-                    self.assert_invoice_item_updates_replicated(
-                        updated_records[stream],
-                        second_sync_data
-                    )
                 else:
                     for updated_record in updated_records[stream]:
                         expected_updated_key = 'metadata'

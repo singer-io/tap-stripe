@@ -4,11 +4,8 @@ Test tap gets all updates for streams with updates published to the events strea
 from datetime import datetime, timedelta
 
 from tap_tester import runner, connections, LOGGER
-from tap_tester.jira_client import JiraClient, CONFIGURATION_ENVIRONMENT
 from base import BaseTapTest
 from utils import update_object, update_payment_intent, create_object, delete_object
-
-SAC_32886_STATUS = JiraClient(CONFIGURATION_ENVIRONMENT).get_status_category("SAC-32886")
 
 
 class TestEventUpdatesSyncStart(BaseTapTest):
@@ -185,19 +182,6 @@ class EventUpdatesTest(BaseTapTest):
         # # ADJUST IF NECESSARY
         for stream in event_update_streams.difference(self.child_streams()):
             with self.subTest(stream=stream):
-                if stream == 'invoice_items':
-                    if SAC_32886_STATUS != "done":
-                        delete_object(stream, new_objects[stream]["id"])
-                        self.skipTest(
-                            "SAC-32886 is not resolved (Jira status: {}). "
-                            "Skipping invoice_items update assertions.".format(
-                                SAC_32886_STATUS
-                            )
-                        )
-                    LOGGER.info(
-                        "SAC-32886 is Done; validating invoice_items update assertions."
-                    )
-
                 # verify that there is more than 1 record of data - setup necessary
                 self.assertGreater(
                     first_sync_record_count.get(stream, 0),
@@ -209,12 +193,7 @@ class EventUpdatesTest(BaseTapTest):
                 self.assertGreaterEqual(
                     len(second_sync_updated.get(stream, {}).get("messages", [])),
                     1,
-                    msg=(
-                        "SAC-32886 is Done, but second sync didn't have "
-                        "invoice_items updates"
-                        if stream == 'invoice_items'
-                        else "second sync didn't have updates"
-                    ),
+                    msg="second sync didn't have updates",
                 )
 
                 # verify that you get less data the 2nd time around since only updates

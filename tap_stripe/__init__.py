@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import os
+import hashlib
 import json
 import logging
 import re
@@ -74,13 +75,28 @@ STREAM_REPLICATION_KEY = {
     'transfer_reversals': 'created'
 }
 
+# `invoiceitem.created` is left out on purpose: sync_stream already writes the new invoice items
+# with their current state, the event would overwrite it with the state at creation time.
+INVOICE_ITEM_EVENT_TYPES = [
+    'invoiceitem.updated',
+    'invoiceitem.deleted',
+    'invoice.created',
+    'invoice.updated',
+    'invoice.finalized',
+]
+
+INVOICE_ITEM_RESYNC_EVENT_TYPE = 'invoiceitem.resync'
+
+# Where the fingerprints of the editable invoice items are kept in the state
+INVOICE_ITEM_FINGERPRINTS_BOOKMARK = ('invoice_items_events', 'item_fingerprints')
+
 STREAM_TO_TYPE_FILTER = {
     'charges': {'type': 'charge.*', 'object': ['charge']},
     'customers': {'type': 'customer.*', 'object': ['customer']},
     'plans': {'type': 'plan.*', 'object': ['plan']},
     'payment_intents': {'type': 'payment_intent.*', 'object': ['payment_intent']},
     'invoices': {'type': 'invoice.*', 'object': ['invoice']},
-    'invoice_items': {'type': 'invoiceitem.*', 'object': ['invoiceitem']},
+    'invoice_items': {'types': INVOICE_ITEM_EVENT_TYPES, 'object': ['invoiceitem']},
     'coupons': {'type': 'coupon.*', 'object': ['coupon']},
     'subscriptions': {'type': 'customer.subscription.*', 'object': ['subscription']},
     'payouts': {'type': 'payout.*', 'object': ['transfer', 'payout']},
@@ -989,7 +1005,201 @@ def recursive_to_dict(some_obj):
     return some_obj
 
 
-def sync_event_updates(stream_name, is_sub_stream):
+def new_refreshed_invoice_items(previous=None):
+    """
+    Tracks what was already re-fetched from the API in the current sync:
+    'items' - ids of the invoice items fetched with their current state
+    'invoices' - ids of the invoices whose invoice items were already listed
+    'previous' - fingerprints of the invoice items as the previous sync left them, an invoice
+                 item is written only when its fingerprint is not the one found here
+    """
+    return {'items': set(), 'invoices': set(), 'previous': previous or {}}
+
+
+def invoice_item_fingerprint(rec):
+    """
+    Short hash of an invoice item record, used to tell whether it changed since the last sync.
+    """
+    content = {key: value for key, value in rec.items()
+               if key not in ('updated', 'updated_by_event_type')}
+    serialized = json.dumps(content, sort_keys=True, default=str)
+    return hashlib.sha256(serialized.encode('utf-8')).hexdigest()[:12]
+
+
+def list_invoice_items(**params):
+    """
+    List invoice items with the same account and expand settings as the regular sync.
+    """
+    return STREAM_SDK_OBJECTS['invoice_items']['sdk_object'].list(
+        limit=100,
+        stripe_account=Context.config.get('account_id'),
+        expand=STREAM_TO_EXPAND_FIELDS['invoice_items'],
+        **params
+    ).auto_paging_iter()
+
+
+def write_invoice_item_update(item, updated, event_type, transformer, refreshed):
+    """
+    Write an invoice item fetched from the API as an update record, unless it is the same as
+    what the previous sync left. Returns the fingerprint of the invoice item.
+    :param
+    item - Invoice item object returned by the API
+    updated - Epoch time to report in the `updated` field
+    event_type - Value to report in the `updated_by_event_type` field
+    refreshed - Tracker returned by new_refreshed_invoice_items()
+    """
+    catalog_entry = Context.get_catalog_entry('invoice_items')
+    rec = unwrap_data_objects(item.to_dict_recursive())
+    rec['updated'] = updated
+    rec['updated_by_event_type'] = event_type
+    rec = transformer.transform(rec,
+                                catalog_entry['schema'],
+                                metadata.to_map(catalog_entry['metadata']))
+
+    fingerprint = invoice_item_fingerprint(rec)
+    refreshed['items'].add(item['id'])
+    if refreshed['previous'].get(item['id']) != fingerprint:
+        singer.write_record('invoice_items', rec, time_extracted=singer.utils.now())
+        Context.updated_counts['invoice_items'] += 1
+    return fingerprint
+
+
+def refresh_invoice_items_for_invoice(invoice_id, updated, event_type, transformer,
+                                      refreshed, fingerprints=None):
+    """
+    Fetch the invoice items attached to the given invoice and write their current state.
+    Each invoice is listed only once per sync and each invoice item is handled only once.
+    :param
+    refreshed - Tracker returned by new_refreshed_invoice_items()
+    fingerprints - When given, filled with the fingerprint of every invoice item handled here
+    """
+    if not invoice_id or invoice_id in refreshed['invoices']:
+        return
+    refreshed['invoices'].add(invoice_id)
+
+    try:
+        for item in list_invoice_items(invoice=invoice_id):
+            if item['id'] in refreshed['items']:
+                continue
+            fingerprint = write_invoice_item_update(item, updated, event_type, transformer,
+                                                    refreshed)
+            if fingerprints is not None:
+                fingerprints[item['id']] = fingerprint
+    except InvalidRequestError as error:
+        # A draft invoice can be deleted after it produced an event, nothing left to sync then
+        if 'No such invoice' not in str(error):
+            raise
+        LOGGER.warning('%s. Skipping the invoice items of this invoice.', str(error))
+
+
+def sync_editable_invoice_items():
+    """
+    Stripe emits no event when an invoice item is edited, so fetch the current state of every
+    invoice item that can still be edited: the pending ones (not attached to any invoice) and
+    the ones attached to a draft invoice. An invoice item is written only when it is not the
+    same as in the previous sync, which is told by the fingerprints kept in the state.
+    Returns the tracker of what was fetched, see new_refreshed_invoice_items().
+    """
+    LOGGER.info("Started syncing editable invoice items")
+    refreshed = new_refreshed_invoice_items(
+        singer.get_bookmark(Context.state, *INVOICE_ITEM_FINGERPRINTS_BOOKMARK))
+    fingerprints = {}
+    start_date = int(utils.strptime_to_utc(Context.config["start_date"]).timestamp())
+    sync_start_time = dt_to_epoch(utils.now())
+
+    with Transformer(singer.UNIX_SECONDS_INTEGER_DATETIME_PARSING) as transformer:
+        for item in list_invoice_items(pending=True, **{"created[gte]": start_date}):
+            fingerprints[item['id']] = write_invoice_item_update(item,
+                                                                 sync_start_time,
+                                                                 INVOICE_ITEM_RESYNC_EVENT_TYPE,
+                                                                 transformer,
+                                                                 refreshed)
+
+        draft_invoices = STREAM_SDK_OBJECTS['invoices']['sdk_object'].list(
+            limit=100,
+            stripe_account=Context.config.get('account_id'),
+            status='draft',
+            **{"created[gte]": start_date}
+        ).auto_paging_iter()
+        for invoice in draft_invoices:
+            if not invoice_may_have_invoice_items(invoice):
+                # Nothing to fetch, and the events of this invoice have nothing to fetch either
+                refreshed['invoices'].add(invoice['id'])
+                continue
+            refresh_invoice_items_for_invoice(invoice['id'],
+                                              sync_start_time,
+                                              INVOICE_ITEM_RESYNC_EVENT_TYPE,
+                                              transformer,
+                                              refreshed,
+                                              fingerprints)
+
+    # Keep only the invoice items that can still be edited, the other ones can not change anymore
+    singer.write_bookmark(Context.state, *INVOICE_ITEM_FINGERPRINTS_BOOKMARK, fingerprints)
+    singer.write_state(Context.state)
+    LOGGER.info("Tracking the changes of %s editable invoice items", len(fingerprints))
+
+    return refreshed
+
+
+def invoice_may_have_invoice_items(invoice_obj):
+    """
+    Check the lines of an invoice coming from an event. Events are rendered with the API version
+    of the account, so the shape of the lines varies: return False only when all the lines are
+    present and every one of them is a subscription line.
+    """
+    lines = invoice_obj.get('lines')
+    if not isinstance(lines, dict):
+        return True
+
+    line_items = lines.get('data')
+    if lines.get('has_more') or not isinstance(line_items, list):
+        return True
+
+    for line_item in line_items:
+        parent = line_item.get('parent')
+        parent_type = parent.get('type') if isinstance(parent, dict) else None
+        if line_item.get('type') != 'subscription' and parent_type != 'subscription_item_details':
+            return True
+    return False
+
+
+def invoice_event_needs_invoice_items(events_obj):
+    """
+    Tell whether the invoice items of the invoice of an event have to be fetched.
+    """
+    invoice_obj = events_obj.data.object
+    # The invoice items are frozen once the invoice leaves the draft status, and that
+    # transition is covered by the `invoice.finalized` event
+    if events_obj.type == 'invoice.updated' and invoice_obj.get('status') not in (None, 'draft'):
+        return False
+    return invoice_may_have_invoice_items(invoice_obj)
+
+
+def sync_invoice_item_event(events_obj, bookmark_value, refreshed):
+    """
+    Handle the events of the invoice_items stream that must not be written as they are.
+    - Invoice events: write the current state of the invoice items attached to the invoice.
+    - Invoice item events of an item already fetched with its current state: the event holds
+      an older snapshot, drop it. Delete events are kept as the item can not be fetched anymore.
+    Returns True when the event was handled here.
+    """
+    event_resource_obj = events_obj.data.object
+
+    if event_resource_obj.get('object') == 'invoice':
+        if events_obj.created >= bookmark_value and invoice_event_needs_invoice_items(events_obj):
+            with Transformer(singer.UNIX_SECONDS_INTEGER_DATETIME_PARSING) as transformer:
+                refresh_invoice_items_for_invoice(event_resource_obj.get('id'),
+                                                  events_obj.created,
+                                                  events_obj.type,
+                                                  transformer,
+                                                  refreshed)
+        return True
+
+    return event_resource_obj.get('id') in refreshed['items'] and \
+        not events_obj.type.endswith('.deleted')
+
+
+def sync_event_updates(stream_name, is_sub_stream, refreshed_invoice_items=None):
     '''
     Get updates via events endpoint
     look at 'events update' bookmark and pull events after that
@@ -997,8 +1207,12 @@ def sync_event_updates(stream_name, is_sub_stream):
     stream_name - Name of the stream
     is_sub_stream - Check whether the function is called via the parent stream(only parent/both are selected)
                     or when called through only child stream i.e. when parent is not selected.
+    refreshed_invoice_items - Only for the invoice_items stream, tracker of the invoice items already
+                              written with their current state, see sync_editable_invoice_items()
     '''
     LOGGER.info("Started syncing event based updates")
+    if refreshed_invoice_items is None:
+        refreshed_invoice_items = new_refreshed_invoice_items()
     reset_brk_flag_value = False
     event_update_window_size = Context.event_update_window_size
     events_update_date_window_size = int(60 * 60 * 24 * event_update_window_size) # event_update_window_size in seconds
@@ -1052,12 +1266,17 @@ def sync_event_updates(stream_name, is_sub_stream):
     # Create a map to hold relate event object ids to timestamps
     updated_object_timestamps = {}
 
+    # The Events API accepts either a single `type` (wildcard allowed) or a list of `types`
+    type_filter = STREAM_TO_TYPE_FILTER[stream_name]
+    event_type_param = {"types": type_filter['types']} if 'types' in type_filter \
+        else {"type": type_filter['type']}
+
     while not stop_paging:
         extraction_time = singer.utils.now()
 
         response = STREAM_SDK_OBJECTS['events']['sdk_object'].list(**{
             "limit": 100,
-            "type": STREAM_TO_TYPE_FILTER[stream_name]['type'],
+            **event_type_param,
             "stripe_account": Context.config.get('account_id'),
             # None passed to starting_after appears to retrieve
             # all of them so this should always be safe.
@@ -1071,6 +1290,14 @@ def sync_event_updates(stream_name, is_sub_stream):
 
         for events_obj in response.auto_paging_iter():
             event_resource_obj = events_obj.data.object
+
+            # Invoice items have no update event, their updates come from the invoice events
+            # and from the items re-fetched from the API
+            if stream_name == 'invoice_items' and \
+                    sync_invoice_item_event(events_obj, bookmark_value, refreshed_invoice_items):
+                if events_obj.created > max_created:
+                    max_created = events_obj.created
+                continue
 
             # Check whether we should sync the event based on its created time
             if not should_sync_event(events_obj,
@@ -1209,8 +1436,13 @@ def sync():
             # Run the sync for only parent streams/only child streams/both parent-child streams
             if not Context.is_sub_stream(stream_name) or not is_parent_selected(stream_name):
                 sync_stream(stream_name, Context.is_sub_stream(stream_name))
+
+                if stream_name == 'invoice_items':
+                    # Sync the editable invoice items before the events, so that an event holding
+                    # an older snapshot of an invoice item does not overwrite its current state
+                    sync_event_updates(stream_name, False, sync_editable_invoice_items())
                 # This prevents us from retrieving immutable stream events.
-                if STREAM_TO_TYPE_FILTER.get(stream_name):
+                elif STREAM_TO_TYPE_FILTER.get(stream_name):
                     sync_event_updates(stream_name, Context.is_sub_stream(stream_name))
 
 

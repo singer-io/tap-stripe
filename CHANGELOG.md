@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.5.0
+  * Replicate `invoice_items` updates without the retired `invoiceitem.updated` event
+    * Fetch the invoice items of the invoices reported by the `invoice.created`, `invoice.updated` and `invoice.finalized` events
+    * Fetch the invoice items that can still be edited (pending or attached to a draft invoice) in every sync, and write the ones that changed, told by a hash kept in the state under `invoice_items_events.item_fingerprints`
+    * Keep the ids of the newest invoice events in the state under `invoice_items_events.handled_invoice_events`, so the invoice items of a finalized invoice are not written again by every sync reading the same event
+    * Stop writing the `invoiceitem.created` events, which could overwrite an invoice item with its state at creation time
+
 ## 3.4.0
   * Exclude 403-forbidden streams from discovery [#225](https://github.com/singer-io/tap-stripe/pull/225)
   * Bump dependencies for compliance

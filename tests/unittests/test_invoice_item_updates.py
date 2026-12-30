@@ -80,6 +80,10 @@ def stored_fingerprints():
     return Context.state["bookmarks"]["invoice_items_events"]["item_fingerprints"]
 
 
+def stored_handled_events():
+    return Context.state["bookmarks"]["invoice_items_events"]["handled_invoice_events"]
+
+
 class InvoiceItemUpdatesBase(unittest.TestCase):
 
     def setUp(self):
@@ -138,7 +142,9 @@ class TestSyncEditableInvoiceItems(InvoiceItemUpdatesBase):
         self.assertEqual(record["metadata"], {"test_value": "bob"})
         self.assertEqual(record["updated"], "2022-02-20T08:30:50.000000Z")
         self.assertEqual(record["updated_by_event_type"], INVOICE_ITEM_RESYNC_EVENT_TYPE)
-        self.assertEqual(refreshed, {"items": {"ii_1"}, "invoices": set(), "previous": {}})
+        self.assertEqual(refreshed["items"], {"ii_1"})
+        self.assertEqual(refreshed["invoices"], set())
+        self.assertEqual(refreshed["previous"], {})
         self.assertEqual(Context.updated_counts["invoice_items"], 1)
 
         self.assertEqual(list(stored_fingerprints()), ["ii_1"])
@@ -384,6 +390,8 @@ class TestSyncInvoiceItemEvents(InvoiceItemUpdatesBase):
         """
         for status, expected_calls in (("open", 0), ("paid", 0), ("void", 0), ("draft", 1), (None, 1)):
             with self.subTest(status=status):
+                # Every status is a sync of its own, not the same event read again
+                Context.state = {"bookmarks": {"invoice_items_events": {"updates_created": self.BOOKMARK}}}
                 mock_item_list.reset_mock()
                 updated = event("evt_1", "invoice.updated", self.BOOKMARK + 10,
                                 invoice("in_1", [INVOICE_ITEM_LINE], status=status))
@@ -464,7 +472,90 @@ class TestSyncInvoiceItemEvents(InvoiceItemUpdatesBase):
         sync_event_updates("invoice_items", False)
 
         self.assertEqual(Context.state["bookmarks"]["invoice_items_events"],
-                         {"updates_created": self.BOOKMARK + 30, "item_fingerprints": {"ii_1": "abc"}})
+                         {"updates_created": self.BOOKMARK + 30,
+                          "item_fingerprints": {"ii_1": "abc"},
+                          "handled_invoice_events": ["evt_1"]})
+
+    def test_invoice_event_read_again_is_not_handled_twice(self, mock_event_list, mock_item_list,
+                                                           mock_write_record):
+        """
+        Test that the invoice items of a finalized invoice are written by the sync reading the
+        event and not by the next ones: the bookmark is inclusive, so the event is read again
+        while no newer event moves the bookmark, and the invoice items are not editable anymore
+        so their fingerprints are gone.
+        """
+        finalized = event("evt_1", "invoice.finalized", self.BOOKMARK + 20,
+                          invoice("in_1", [INVOICE_ITEM_LINE], status="open"))
+        mock_event_list.side_effect = [MockList([finalized]), MockList([])] * 3
+        mock_item_list.return_value = MockList([invoice_item("ii_1", invoice="in_1")])
+
+        for _ in range(3):
+            sync_event_updates("invoice_items", False)
+
+        mock_item_list.assert_called_once()
+        self.assertEqual(len(written_records(mock_write_record)), 1)
+        self.assertEqual(stored_handled_events(), ["evt_1"])
+        self.assertEqual(Context.state["bookmarks"]["invoice_items_events"]["updates_created"],
+                         self.BOOKMARK + 20)
+
+    def test_new_invoice_event_of_the_bookmark_second_is_handled(self, mock_event_list,
+                                                                 mock_item_list, mock_write_record):
+        """
+        Test that an invoice event created in the same second as the ones the previous sync
+        handled is not skipped with them, and that all of them are kept for the next sync.
+        """
+        Context.state["bookmarks"]["invoice_items_events"]["handled_invoice_events"] = ["evt_1"]
+        new = event("evt_2", "invoice.finalized", self.BOOKMARK,
+                    invoice("in_2", [INVOICE_ITEM_LINE], status="open"))
+        handled = event("evt_1", "invoice.finalized", self.BOOKMARK,
+                        invoice("in_1", [INVOICE_ITEM_LINE], status="open"))
+        mock_event_list.side_effect = [MockList([new, handled]), MockList([])]
+        mock_item_list.return_value = MockList([invoice_item("ii_2", invoice="in_2")])
+
+        sync_event_updates("invoice_items", False)
+
+        mock_item_list.assert_called_once_with(
+            limit=100, stripe_account="test_account", expand=["data.plan.tiers"], invoice="in_2")
+        self.assertEqual([record["id"] for _, record in written_records(mock_write_record)],
+                         ["ii_2"])
+        self.assertEqual(stored_handled_events(), ["evt_1", "evt_2"])
+
+    def test_only_newest_invoice_events_are_kept(self, mock_event_list, mock_item_list,
+                                                 mock_write_record):
+        """
+        Test that the state keeps the invoice events of the second the bookmark moves to, not
+        the older ones, and that it is not changed by a delete event, which is written as it is
+        and does not move the bookmark.
+        """
+        Context.state["bookmarks"]["invoice_items_events"]["handled_invoice_events"] = ["evt_0"]
+        deleted = event("evt_4", "invoiceitem.deleted", self.BOOKMARK + 30, invoice_item("ii_9"))
+        finalized = event("evt_3", "invoice.finalized", self.BOOKMARK + 20,
+                          invoice("in_1", [INVOICE_ITEM_LINE], status="open"))
+        updated = event("evt_2", "invoice.updated", self.BOOKMARK + 20,
+                        invoice("in_1", [INVOICE_ITEM_LINE], status="open"))
+        created = event("evt_1", "invoice.created", self.BOOKMARK + 10,
+                        invoice("in_1", [INVOICE_ITEM_LINE], status="draft"))
+        mock_event_list.side_effect = [MockList([deleted, finalized, updated, created]),
+                                       MockList([])]
+        mock_item_list.return_value = MockList([invoice_item("ii_1", invoice="in_1")])
+
+        sync_event_updates("invoice_items", False)
+
+        self.assertEqual(Context.state["bookmarks"]["invoice_items_events"],
+                         {"updates_created": self.BOOKMARK + 20,
+                          "handled_invoice_events": ["evt_2", "evt_3"]})
+
+    def test_no_invoice_event_keeps_nothing(self, mock_event_list, mock_item_list,
+                                            mock_write_record):
+        """
+        Test that the events kept by the previous sync are dropped once they are not read again.
+        """
+        Context.state["bookmarks"]["invoice_items_events"]["handled_invoice_events"] = ["evt_0"]
+        mock_event_list.return_value = MockList([])
+
+        sync_event_updates("invoice_items", False)
+
+        self.assertEqual(stored_handled_events(), [])
 
 
 class TestInvoiceMayHaveInvoiceItems(unittest.TestCase):

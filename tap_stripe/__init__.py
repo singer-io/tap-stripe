@@ -90,6 +90,9 @@ INVOICE_ITEM_RESYNC_EVENT_TYPE = 'invoiceitem.resync'
 # Where the fingerprints of the editable invoice items are kept in the state
 INVOICE_ITEM_FINGERPRINTS_BOOKMARK = ('invoice_items_events', 'item_fingerprints')
 
+# Where the ids of the newest invoice events handled by the last sync are kept in the state
+INVOICE_ITEM_HANDLED_EVENTS_BOOKMARK = ('invoice_items_events', 'handled_invoice_events')
+
 STREAM_TO_TYPE_FILTER = {
     'charges': {'type': 'charge.*', 'object': ['charge']},
     'customers': {'type': 'customer.*', 'object': ['customer']},
@@ -1012,8 +1015,15 @@ def new_refreshed_invoice_items(previous=None):
     'invoices' - ids of the invoices whose invoice items were already listed
     'previous' - fingerprints of the invoice items as the previous sync left them, an invoice
                  item is written only when its fingerprint is not the one found here
+    'handled_events' - ids of the invoice events the previous sync already handled. The bookmark
+                       of the events is inclusive, so these events are read again
+    'newest_events' - created time and ids of the newest invoice events read in the current
+                      sync, the next sync finds them in 'handled_events'
     """
-    return {'items': set(), 'invoices': set(), 'previous': previous or {}}
+    handled_events = singer.get_bookmark(Context.state, *INVOICE_ITEM_HANDLED_EVENTS_BOOKMARK)
+    return {'items': set(), 'invoices': set(), 'previous': previous or {},
+            'handled_events': set(handled_events or []),
+            'newest_events': {'created': 0, 'ids': []}}
 
 
 def invoice_item_fingerprint(rec):
@@ -1175,10 +1185,24 @@ def invoice_event_needs_invoice_items(events_obj):
     return invoice_may_have_invoice_items(invoice_obj)
 
 
+def remember_invoice_event(events_obj, refreshed):
+    """
+    Keep the ids of the newest invoice events read in the current sync. The next sync starts
+    from their created time and reads them again, see new_refreshed_invoice_items().
+    """
+    newest_events = refreshed['newest_events']
+    if events_obj.created > newest_events['created']:
+        newest_events['created'] = events_obj.created
+        newest_events['ids'] = [events_obj.id]
+    elif events_obj.created == newest_events['created']:
+        newest_events['ids'].append(events_obj.id)
+
+
 def sync_invoice_item_event(events_obj, bookmark_value, refreshed):
     """
     Handle the events of the invoice_items stream that must not be written as they are.
-    - Invoice events: write the current state of the invoice items attached to the invoice.
+    - Invoice events: write the current state of the invoice items attached to the invoice,
+      unless the previous sync already did it for this event.
     - Invoice item events of an item already fetched with its current state: the event holds
       an older snapshot, drop it. Delete events are kept as the item can not be fetched anymore.
     Returns True when the event was handled here.
@@ -1186,7 +1210,10 @@ def sync_invoice_item_event(events_obj, bookmark_value, refreshed):
     event_resource_obj = events_obj.data.object
 
     if event_resource_obj.get('object') == 'invoice':
-        if events_obj.created >= bookmark_value and invoice_event_needs_invoice_items(events_obj):
+        remember_invoice_event(events_obj, refreshed)
+        if events_obj.created >= bookmark_value and \
+                events_obj.id not in refreshed['handled_events'] and \
+                invoice_event_needs_invoice_items(events_obj):
             with Transformer(singer.UNIX_SECONDS_INTEGER_DATETIME_PARSING) as transformer:
                 refresh_invoice_items_for_invoice(event_resource_obj.get('id'),
                                                   events_obj.created,
@@ -1359,6 +1386,13 @@ def sync_event_updates(stream_name, is_sub_stream, refreshed_invoice_items=None)
         # cannot bookmark until the entire page is processed
         date_window_start = date_window_end
         date_window_end = date_window_end + events_update_date_window_size
+
+        if stream_name == 'invoice_items':
+            # The bookmark written below is inclusive: tell the next sync which invoice events
+            # of that second were handled, otherwise it writes their invoice items again
+            singer.write_bookmark(Context.state,
+                                  *INVOICE_ITEM_HANDLED_EVENTS_BOOKMARK,
+                                  sorted(refreshed_invoice_items['newest_events']['ids']))
 
         # Write bookmark for parent or child stream if it is selected
         write_bookmark_for_event_updates(is_sub_stream, stream_name, sub_stream_name, max_created)

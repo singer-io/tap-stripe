@@ -106,6 +106,10 @@ item in the state, under `bookmarks.invoice_items_events.item_fingerprints`, and
 invoice item only when its hash is not the one of the previous sync. The state grows with the
 number of invoice items that are pending or attached to a draft invoice.
 
+The events are read again from the time of the newest one, so the tap also keeps the ids of the
+newest invoice events in the state, under `bookmarks.invoice_items_events.handled_invoice_events`,
+and does not fetch the invoice items of an invoice twice for the same event.
+
 The `invoiceitem.created` event is not used: new invoice items are already written with their
 current state, and the event would overwrite it with the state at creation time.
 
